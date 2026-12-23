@@ -10,14 +10,14 @@ const STATIC_RUN = 4;
 const STATIC_INK = 1;
 const STATIC_TOLERANCE = 0.5;
 const COARSE = 4; // 粗い照合でまとめる行数
-const COARSE_CANDIDATES = 6;
+const COARSE_CANDIDATES = 12;
 const MIN_OVERLAP = 0.015;
-const MIN_INK_ROWS = 12;
+const MIN_INK_ROWS = 8;
 const FEW_INK_ROWS = 100; // 手がかりがこれより少ないときは、より厳密な一致を求める
 const STRICT_MISMATCH = 0.06;
 const MAX_MISMATCH = 0.12; // 0=完全一致、1=無関係
 const RIVAL_MARGIN = 0.12; // 2番目の候補とこれだけ差がなければ「不明」とする
-const RIVAL_DISTANCE = 8;
+const RIVAL_DISTANCE = 3;
 const CHROME_DIFFERENCE = 6;
 const DUPLICATE_OFFSET = 2;
 const USED_BINS = BINS - 2; // 右端はスクロールバーが写るので除く
@@ -108,6 +108,24 @@ function distinct(sorted, distance, limit) {
   return picked;
 }
 
+// 同じ縦横比のスクリーンショットを共通の行座標で比較。描画時には原画像を使う。
+export function normalizeShot(shot, width, height) {
+  if (shot.isClip || shot.width === width || Math.abs(shot.height * width / shot.width - height) > 1) return shot;
+  const ratio = height / shot.height;
+  const resize = (values, stride) => {
+    const out = new Float32Array(height * stride);
+    for (let y = 0; y < height; y++) {
+      const src = Math.floor(y / ratio) * stride;
+      out.set(values.subarray(src, src + stride), y * stride);
+    }
+    return out;
+  };
+  const bar = shot.scrollbar;
+  return { ...shot, width, height, rowInk: resize(shot.rowInk, 1),
+    rawBins: resize(shot.rawBins, BINS), inkBins: resize(shot.inkBins, BINS),
+    scrollbar: bar && { top: bar.top * ratio, bottom: bar.bottom * ratio } };
+}
+
 const isSameSize = (a, b) => a.width === b.width && a.height === b.height;
 
 /** aからbまでのスクロール量。確信が持てなければnull */
@@ -128,6 +146,16 @@ export function findOffset(a, b) {
   const [best, rival] = distinct(refined, RIVAL_DISTANCE, 2);
   if (!best || best.score > (best.inkRows < FEW_INK_ROWS ? STRICT_MISMATCH : MAX_MISMATCH)) return null;
   if (rival && rival.score - best.score < RIVAL_MARGIN) return null;
+  // 一様な塗り・一本の縦線だけでは位置を特定できない。
+  const patterns = new Set();
+  for (let y = rows.from; y < rows.to - best.offset && patterns.size < 4; y++) {
+    let pattern = 0;
+    for (let k = 0; k < USED_BINS; k++) {
+      if (b.inkBins[y * BINS + k] > 0) pattern += 2 ** k;
+    }
+    if (pattern) patterns.add(pattern);
+  }
+  if (patterns.size < 4 || (best.inkRows < 12 && best.score > 0.015)) return null;
   return { offset: best.offset, score: best.score };
 }
 

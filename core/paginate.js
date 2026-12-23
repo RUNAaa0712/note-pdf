@@ -1,7 +1,7 @@
 // 文字に重ならない余白を探し、A4に収まる長さで区切る。
 import { PRINT_AREA } from './pdf.js';
 
-const BLANK_INK = 1; // 1画素だけのノイズは空白とみなす
+const BLANK_INK = 0;
 const MIN_FILL = 0.6; // ページの6割より上では区切らない
 const WIDE_GAP = 0.04; // これ以上広い余白は同じ評価にする
 const GAP_WEIGHT = 0.6;
@@ -56,7 +56,16 @@ function quietestRow(ink, from, to) {
 function chooseCut(ink, pageStart, pageHeight) {
   const from = pageStart + Math.floor(pageHeight * MIN_FILL);
   const to = pageStart + pageHeight;
-  const gaps = findGaps(ink, from, to);
+  const minGap = Math.max(2, Math.ceil(pageHeight * 0.004));
+  const usable = gap => gap.end - gap.start >= minGap;
+  const gaps = findGaps(ink, from, to).filter(usable);
+  if (!gaps.length) {
+    const prior = findGaps(ink, pageStart, from).filter(g => usable(g) && g.start > pageStart).at(-1);
+    if (prior) return { y: gapCenter(prior), clean: true };
+    const limit = pageStart + Math.floor(pageHeight * MAX_SHRINK);
+    const next = findGaps(ink, to, Math.min(ink.length, limit)).find(usable);
+    if (next) return { y: Math.min(next.start + minGap, gapCenter(next)), clean: true };
+  }
   if (gaps.length === 0) return { y: quietestRow(ink, from, to), clean: false };
   const wide = pageHeight * WIDE_GAP;
   const score = (gap) => GAP_WEIGHT * Math.min(1, (gap.end - gap.start) / wide)
@@ -67,11 +76,13 @@ function chooseCut(ink, pageStart, pageHeight) {
 
 /** @returns {{y: number, clean: boolean}[]} cleanがfalseの区切りは文字に重なる */
 export function paginate(ink, pageHeight, pageStart = 0) {
+  if (!(pageHeight >= 1)) throw new RangeError('用紙の高さが足りません');
   const lastInk = lastInkRow(ink);
   const cuts = [];
   let start = pageStart;
   while (lastInk >= start + pageHeight) {
     const cut = chooseCut(ink, start, pageHeight);
+    cut.y = Math.max(start + 1, cut.y);
     cuts.push(cut);
     start = cut.y;
   }
@@ -103,7 +114,9 @@ export function toPages(ink, cuts, pageHeight) {
   const fits = lastInkRow(ink) < lastStart + pageHeight;
   const end = fits ? Math.min(contentEnd(ink), lastStart + pageHeight) : contentEnd(ink);
   const edges = [0, ...cuts.map((cut) => cut.y), end];
-  return edges.slice(1).map((bottom, i) => ({
+  const pages = edges.slice(1).map((bottom, i) => ({
     top: edges[i], height: bottom - edges[i], shrunk: bottom - edges[i] > pageHeight,
   }));
+  const visible = pages.filter(p => ink.subarray(p.top, p.top + p.height).some(n => n > 0));
+  return visible.length ? visible : pages.slice(0, 1);
 }
