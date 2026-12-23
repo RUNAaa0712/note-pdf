@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' blob:; object-src 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' blob: data:; object-src 'none'; base-uri 'none'">
 <title>メモをA4に</title>
 <meta name="theme-color" content="#f4f5f2" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#191c1b" media="(prefers-color-scheme: dark)">
@@ -15,6 +15,7 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+<div class="notice" hidden id="upgrade">新版があります。作業を保存してから全タブを閉じ、開き直してください。</div>
 <input id="file-input" type="file" accept="image/*" multiple hidden>
 
 <main id="start" class="start">
@@ -26,19 +27,35 @@
   </ol>
   <button class="primary large" data-action="pick">スクリーンショットを選ぶ</button>
   <button class="large" data-action="paste">コピーした手書きを貼り付け</button>
-  <p class="note">「フルページ」ではなく、通常のスクリーンショットを使ってください。画像はこのiPadの中だけで処理し、外部には送りません。</p>
+  <div class="row">
+    <button data-action="restore">作業を復元</button>
+    <button data-action="erase">保存データを削除</button>
+    <button id="resume-undo" data-action="undo" hidden>取り消す</button>
+    <button id="resume-redo" data-action="redo" hidden>やり直す</button>
+  </div>
+  <p class="note">「フルページ」ではなく、通常のスクリーンショットを使ってください。画像はこの端末の中だけで処理し、外部には送りません。</p>
 </main>
 
 <div id="editor" class="editor" hidden>
   <header class="toolbar">
     <button data-action="pick">画像を追加</button>
-    <button data-action="paste">貼り付け</button>
-    <button data-action="restart">最初から</button>
+    <button id="undo" data-action="undo">取り消す</button>
+    <button id="redo" data-action="redo">やり直す</button>
+    <button data-action="preview">ページ確認</button>
     <p id="summary" class="summary" aria-live="polite"></p>
     <button id="export" class="primary" data-action="export">PDFを作る</button>
   </header>
   <div id="notices" class="notices" aria-live="polite"></div>
   <section class="shots" aria-label="画像の順番"><ol id="shot-list"></ol></section>
+  <details class="adjust">
+    <summary>PDF設定</summary>
+    <div id="settings" class="row">
+      <label>用紙 <select id="direction"><option value="portrait">A4 縦</option><option value="landscape">A4 横</option></select></label>
+      <label>余白 <select id="margin"><option value="0">0 mm</option><option value="5">5 mm</option><option value="8" selected>8 mm</option><option value="12">12 mm</option><option value="20">20 mm</option></select></label>
+      <label>画質 <select id="quality"><option value="high">高画質</option><option value="small">容量優先</option><option value="lossless">可逆圧縮</option></select></label>
+      <label class="check"><input id="gray" type="checkbox">白黒</label>
+    </div>
+  </details>
   <details id="adjust" class="adjust">
     <summary>メニューの写り込みと背景</summary>
     <label>上を切り落とす <input id="trim-top" type="range" min="0" max="25" step="0.25"></label>
@@ -46,13 +63,27 @@
     <label class="check"><input id="whiten" type="checkbox"> 暗い背景を白くする</label>
     <button data-action="reset">区切りと切り落としを自動に戻す</button>
   </details>
+  <div class="shots row">
+    <button data-action="paste">貼り付け</button>
+    <button data-action="saveWork">端末に保存</button>
+    <button data-action="erase">保存データを削除</button>
+    <button data-action="restart">最初から</button>
+  </div>
   <main id="strip" class="strip" aria-label="プレビュー"></main>
 </div>
 
+<dialog id="pages" aria-label="ページ確認">
+  <canvas></canvas>
+  <form method="dialog" class="row">
+    <button type="button" id="prev">前へ</button><output aria-live="polite"></output>
+    <button type="button" id="next">次へ</button><button>閉じる</button>
+  </form>
+</dialog>
 <dialog id="join-dialog" class="join-dialog" aria-labelledby="join-title">
   <h2 id="join-title">つなぎ目を合わせる</h2>
   <p>薄く重なった画像を上下に動かし、同じ文字がぴったり重なる位置に合わせてください。</p>
-  <canvas id="join-canvas"></canvas>
+  <div class="magnifier"><canvas id="join-canvas"></canvas></div>
+  <button id="zoom" aria-pressed="false">2倍表示</button>
   <div class="row">
     <button data-step="-1" aria-label="1つ上へ">▲ 微調整</button>
     <input id="join-range" type="range" min="0" step="1" aria-label="重ねる位置">
@@ -76,7 +107,7 @@
   </div>
 </dialog>
 
-<div id="busy" class="busy" role="status" hidden><p id="busy-text"></p></div>
+<div id="busy" class="busy" role="status" hidden><div><p id="busy-text"></p><button id="cancel" data-action="cancel">キャンセル</button></div></div>
 <div id="error" class="error" role="alert" hidden><p id="error-text"></p><button data-action="dismiss">閉じる</button></div>
 <script type="module" src="ui/app.js"></script>
 </body>

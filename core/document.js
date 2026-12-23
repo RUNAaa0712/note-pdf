@@ -16,13 +16,17 @@ export function createJoinPlanner() {
     if (!known.has(key)) known.set(key, planJoins([a, b])[0]);
     return known.get(key);
   };
-  return (shots, manualJoins) => shots.slice(1).map((shot, i) => {
+  const plan = (shots, manualJoins) => shots.slice(1).map((shot, i) => {
     const manual = manualJoins[pairKey(shots[i].id, shot.id)];
     if (manual?.type !== 'overlap') return manual ?? planPair(shots[i], shot);
     const { offset } = planPair(shots[i], shot);
     const isFineTuned = Math.abs(offset - manual.offset) <= FINE_TUNE_ROWS;
     return isFineTuned ? { ...manual, detectedOffset: offset } : manual;
   });
+  plan.seed = (shots, joins) => joins.forEach((join, i) => {
+    known.set(pairKey(shots[i].id, shots[i+1].id), join);
+  });
+  return plan;
 }
 
 // 手で合わせた位置は数ピクセルずれうるため、メニューの検出には使わない
@@ -35,11 +39,11 @@ function measureInsets(shots, joins) {
 }
 
 /** trimがnullなら、検出したメニューの高さで切り落とす */
-export function buildDocument(shots, joins, trim) {
+export function buildDocument(shots, joins, trim, settings) {
   const insets = measureInsets(shots, joins);
-  const segments = composeSegments(shots, joins, insets, trim ?? insets);
+  const segments = composeSegments(shots, joins, insets, trim ?? insets, trim == null);
   const width = Math.max(...shots.map((shot) => shot.width));
-  return { insets, segments, width, ink: buildInkProfile(segments, shots), pageHeight: pageHeightFor(width) };
+  return { insets, segments, width, ink: buildInkProfile(segments, shots), pageHeight: pageHeightFor(width, settings) };
 }
 
 export function safeFileName(name) {

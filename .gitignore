@@ -2,3 +2,8 @@
 node_modules/
 IMG_*
 *.pdf
+
+# Local delivery artifacts
+*.bundle
+*.patch
+メモをA4に.html

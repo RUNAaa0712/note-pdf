@@ -10,25 +10,28 @@ const STATIC_RUN = 4;
 const STATIC_INK = 1;
 const STATIC_TOLERANCE = 0.5;
 const COARSE = 4; // 粗い照合でまとめる行数
-const COARSE_CANDIDATES = 6;
+const COARSE_CANDIDATES = 12;
 const MIN_OVERLAP = 0.015;
-const MIN_INK_ROWS = 12;
+const MIN_INK_ROWS = 8;
 const FEW_INK_ROWS = 100; // 手がかりがこれより少ないときは、より厳密な一致を求める
 const STRICT_MISMATCH = 0.06;
 const MAX_MISMATCH = 0.12; // 0=完全一致、1=無関係
 const RIVAL_MARGIN = 0.12; // 2番目の候補とこれだけ差がなければ「不明」とする
-const RIVAL_DISTANCE = 8;
+const RIVAL_DISTANCE = 3;
 const CHROME_DIFFERENCE = 6;
 const DUPLICATE_OFFSET = 2;
 const USED_BINS = BINS - 2; // 右端はスクロールバーが写るので除く
 
+const reduced = new WeakMap();
 function shrinkRows(bins, height) {
+  if (reduced.has(bins)) return reduced.get(bins);
   const rows = Math.floor(height / COARSE);
   const out = new Float32Array(rows * BINS);
   for (let y = 0; y < rows * COARSE; y += 1) {
     const to = Math.floor(y / COARSE) * BINS;
     for (let b = 0; b < BINS; b += 1) out[to + b] += bins[y * BINS + b] / COARSE;
   }
+  reduced.set(bins, out);
   return out;
 }
 
@@ -108,6 +111,24 @@ function distinct(sorted, distance, limit) {
   return picked;
 }
 
+// 同じ縦横比のスクリーンショットを共通の行座標で比較。描画時には原画像を使う。
+export function normalizeShot(shot, width, height) {
+  if (shot.isClip || shot.width === width || Math.abs(shot.height * width / shot.width - height) > 1) return shot;
+  const ratio = height / shot.height;
+  const resize = (values, stride) => {
+    const out = new Float32Array(height * stride);
+    for (let y = 0; y < height; y++) {
+      const src = Math.floor(y / ratio) * stride;
+      out.set(values.subarray(src, src + stride), y * stride);
+    }
+    return out;
+  };
+  const bar = shot.scrollbar;
+  return { ...shot, normalized: true, width, height, rowInk: resize(shot.rowInk, 1),
+    rawBins: resize(shot.rawBins, BINS), inkBins: resize(shot.inkBins, BINS),
+    scrollbar: bar && { top: bar.top * ratio, bottom: bar.bottom * ratio } };
+}
+
 const isSameSize = (a, b) => a.width === b.width && a.height === b.height;
 
 /** aからbまでのスクロール量。確信が持てなければnull */
@@ -121,13 +142,47 @@ export function findOffset(a, b) {
     shrinkRows(a.inkBins, height), shrinkRows(b.inkBins, height),
     coarseRows, 0, Math.floor(largest / COARSE), MIN_INK_ROWS / COARSE,
   );
-  const refined = distinct(coarse, 2, COARSE_CANDIDATES).flatMap(({ offset }) => scan(
+  if (!coarse.length) return null;
+  // 粗探索で既に大差がついた候補を再走査しない。
+  const shortlist = coarse.filter(candidate => candidate.score <= coarse[0].score + 0.45);
+  const refined = distinct(shortlist, 2, COARSE_CANDIDATES).flatMap(({ offset }) => scan(
     a.inkBins, b.inkBins, rows,
     Math.max(0, (offset - 1) * COARSE), Math.min(largest, (offset + 2) * COARSE), MIN_INK_ROWS,
   )).sort((x, y) => x.score - y.score);
   const [best, rival] = distinct(refined, RIVAL_DISTANCE, 2);
   if (!best || best.score > (best.inkRows < FEW_INK_ROWS ? STRICT_MISMATCH : MAX_MISMATCH)) return null;
   if (rival && rival.score - best.score < RIVAL_MARGIN) return null;
+  // 一様な塗り・一本の縦線だけでは位置を特定できない。
+  const patterns = new Set();
+  for (let y = rows.from; y < rows.to - best.offset && patterns.size < 4; y++) {
+    let pattern = 0;
+    for (let k = 0; k < USED_BINS; k++) {
+      if (b.inkBins[y * BINS + k] > 0) pattern += 2 ** k;
+    }
+    if (pattern) patterns.add(pattern);
+  }
+  if (patterns.size < 4 || (best.inkRows < 12 && best.score > 0.015)) return null;
+  // 全体の一致度が高くても、一方にしかない筆跡が続く場合は手動確認。
+  if (best.score > 0) {
+    let run = 0;
+    for (let y = rows.from; y < rows.to - best.offset; y++) {
+      let missing = false;
+      for (let k = 0; k < USED_BINS; k++) {
+        const x = a.inkBins[(y + best.offset) * BINS + k];
+        const z = b.inkBins[y * BINS + k];
+        if (Math.max(x, z) <= 12 || Math.min(x, z) >= 1) continue;
+        // 解像度の違いで区画の境界がずれた場合は隣も照合する。
+        if (a.normalized || b.normalized) {
+          const other = x > z ? b : a;
+          const at = (x > z ? y : y + best.offset) * BINS + k;
+          if ((k && other.inkBins[at-1] > 0) || other.inkBins[at+1] > 0) continue;
+        }
+        missing = true;
+      }
+      run = missing ? run + 1 : 0;
+      if (run >= 4) return null;
+    }
+  }
   return { offset: best.offset, score: best.score };
 }
 
@@ -220,20 +275,29 @@ const seamRow = (height, insets, offset) => Math.round((height + insets.top - in
  * 各画像のどの範囲を縦に並べるかを決める。
  * insetsはメニューの高さ、trimは最初と最後(および重なりなしの連結部)で切り落とす高さ。
  */
-export function composeSegments(shots, joins, insets, trim) {
+export function composeSegments(shots, joins, insets, trim, automatic = false) {
   const none = { top: 0, bottom: 0 };
   const segments = [];
+  // 連結の両側で必ず同じ行を境界にする。高さの違う手動ペアにも対応。
+  const seams = joins.map((join, i) => {
+    if (join.type !== 'overlap') return null;
+    const room = Math.min(shots[i+1].height, shots[i].height - join.offset);
+    const y = seamRow(shots[i].height, insets, join.offset);
+    return Math.max(0, Math.min(room, y));
+  });
   let destY = 0;
   shots.forEach((shot, index) => {
     const before = joins[index - 1];
     const after = joins[index];
     const edge = shot.isClip ? none : trim;
-    const start = before?.type === 'overlap' ? seamRow(shot.height, insets, before.offset) : edge.top;
+    const top = automatic && (before || after?.type !== 'overlap') ? 0 : edge.top;
+    const bottom = automatic && (after || before?.type !== 'overlap') ? 0 : edge.bottom;
+    const start = seams[index-1] ?? top;
     const end = after?.type === 'overlap'
-      ? seamRow(shot.height, insets, after.offset) + after.offset
-      : shot.height - edge.bottom;
+      ? seams[index] + after.offset
+      : shot.height - bottom;
     const height = Math.max(0, end - start);
-    if (height === 0) return;
+    if (height === 0) throw new RangeError('画像全体が切り落とされます');
     segments.push({ index, srcY: start, height, destY });
     destY += height;
   });
