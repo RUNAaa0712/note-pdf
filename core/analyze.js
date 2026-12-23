@@ -22,10 +22,18 @@ function indexOfMax(values) {
   return best;
 }
 
-function findBackground(lum) {
+function findBackground(lum, width, height) {
   const histogram = new Uint32Array(256);
   for (let i = 0; i < lum.length; i += 1) histogram[lum[i]] += 1;
-  return indexOfMax(histogram);
+  // 中央を塗りつぶした図の色が全体の最頻値になる場合は左右の紙色を優先。
+  const edges = new Uint32Array(256);
+  for (let y = 0; y < height; y++) {
+    edges[lum[y * width]]++;
+    edges[lum[(y + 1) * width - 1]]++;
+  }
+  const side = indexOfMax(edges);
+  return edges[side] >= 1.25 * height && histogram[side] >= lum.length * 0.05
+    ? side : indexOfMax(histogram);
 }
 
 // 罫線の行では罫線の色が中央値になるため、罫線自体は文字として数えられない
@@ -89,7 +97,18 @@ function findScrollbar(mask, width, height) {
     if (!mask.subarray(y * width + left, (y + 1) * width).includes(1)) top = y + 1;
     else if (y + 1 - top > longest.bottom - longest.top) longest = { top, bottom: y + 1 };
   }
-  return longest.bottom - longest.top >= height * SCROLLBAR_MIN_LENGTH ? longest : null;
+  if (longest.bottom - longest.top < height * SCROLLBAR_MIN_LENGTH ||
+      longest.bottom - longest.top > height * 0.9) return null;
+  // 端まで達した表・塗り・手書きを帯ごと消さない。
+  const first = longest.top * width + left;
+  const sample = mask.subarray(first, first + width - left);
+  for (let y = longest.top; y < longest.bottom; y++) {
+    if (mask[y * width + left - 1]) return null;
+    for (let x = left; x < width; x++) {
+      if (mask[y * width + x] !== sample[x - left]) return null;
+    }
+  }
+  return longest;
 }
 
 /** @returns 行ごとの文字量(rowInk)、照合用の特徴(inkBins)、明るさ(rawBins)など */
@@ -97,7 +116,7 @@ export function analyzeImage(image) {
   const { width, height } = image;
   if (!(width > 0 && height > 0)) throw new RangeError('画像の大きさが正しくありません');
   const lum = toLuminance(image);
-  const background = findBackground(lum);
+  const background = findBackground(lum, width, height);
   const { mask, columnCounts } = markInk(lum, width, height, background);
   const rowInk = new Float32Array(height);
   const inkBins = new Float32Array(height * BINS);

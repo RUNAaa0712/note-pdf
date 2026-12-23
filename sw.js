@@ -1,6 +1,6 @@
 // 一度開けばオフラインで動くように、アプリ本体をすべて保存する。
 // scripts/version.js で配布ファイルからバージョンを生成する。
-const VERSION = 'note-pdf-6d5ced1c8b6c1500';
+const VERSION = 'note-pdf-1ceccf0b6f230652';
 const FILES = [
   './', 'index.html', 'style.css', 'manifest.webmanifest',
   'core/analyze.js', 'core/stitch.js', 'core/paginate.js', 'core/pdf.js', 'core/document.js', 'core/whiten.js',
