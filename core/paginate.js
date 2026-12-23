@@ -1,5 +1,5 @@
 // 文字に重ならない余白を探し、A4に収まる長さで区切る。
-import { PRINT_AREA } from './pdf.js';
+import { paper } from './pdf.js';
 
 const BLANK_INK = 0;
 const MIN_FILL = 0.6; // ページの6割より上では区切らない
@@ -11,7 +11,10 @@ const MAX_SHRINK = 1.4; // 手動ではA4の1.4倍まで1ページに縮小で�
 const MIN_PAGE = 0.05;
 const END_PADDING = 0.02;
 
-export const pageHeightFor = (width) => Math.floor((width * PRINT_AREA.height) / PRINT_AREA.width);
+export const pageHeightFor = (width, settings) => {
+  const { area } = paper(settings);
+  return Math.max(1, Math.floor(width * area.height / area.width));
+};
 
 export function buildInkProfile(segments, analyses) {
   const total = segments.reduce((sum, s) => sum + s.height, 0);
