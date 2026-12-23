@@ -68,3 +68,19 @@ test('可逆RGBは1pxの淡い線を復元でき、横向きのPDF配置は指�
   assert.ok(box.x >= sheet.inset && box.y >= sheet.inset-1e-6);
   assert.equal(pageHeightFor(400,opts),Math.floor(400*sheet.area.height/sheet.area.width));
 });
+
+test('重なり部分で一方にだけ追記がある場合は手動確認を求める', () => {
+  const note = makeNote();
+  const a = takeShot(note,0);
+  const b = takeShot(note,200);
+  fillRect(b,4,222,5,15,12);
+  assert.equal(findOffset(analyzeImage(a),analyzeImage(b)),null);
+});
+
+test('右端まで続く図形をスクロールバーとして消さない', () => {
+  const image = makeNote({height:600,text:false});
+  fillRect(image,300,100,100,300,88);
+  const result = analyzeImage(image);
+  assert.equal(result.scrollbar,null);
+  assert.equal(result.rowInk[110],100);
+});

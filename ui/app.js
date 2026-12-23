@@ -15,7 +15,7 @@ const EMPTY = { settings: { landscape: false, margin: 8, gray: false, quality: '
 const $ = (selector) => document.querySelector(selector);
 const strip = $('#strip');
 const planJoinsFor = createJoinPlanner();
-const nextFrame = () => new Promise((resolve) => { setTimeout(resolve, 30); });
+const nextFrame = () => new Promise(resolve => setTimeout(resolve, 0));
 
 let state = EMPTY;
 let renderId = 0;
@@ -63,7 +63,8 @@ async function withBusy(text, task, cancelable = false) {
   try {
     return await task();
   } catch (error) {
-    if (error.name !== 'AbortError') showError(error.name === 'QuotaExceededError'
+    if (error instanceof RangeError) showError(error.message, error);
+    else if (error.name !== 'AbortError') showError(error.name === 'QuotaExceededError'
       ? '端末の空き容量が不足しています。保存できませんでした。'
       : '処理できませんでした。空き容量を確認するか、画像を減らしてください。', error);
     return undefined;
@@ -237,11 +238,12 @@ async function identical(a, b) {
 async function arrange(shots) {
   const reference = state.shots.find(s => !s.isClip) ??
     shots.filter(s => !s.isClip).sort((a,b) => b.width - a.width)[0];
+  job.signal.throwIfAborted();
   if (!reference) return { shots, messages: [] };
   shots = shots.map(s => normalizeShot(s, reference.width, reference.height));
   const reorder = shots.every(s => !s.isClip) && !Object.keys(state.manualJoins).length;
-  const features = shots.map(({ width, height, inkBins, rawBins, background }) =>
-    ({ width, height, inkBins, rawBins, background }));
+  const features = shots.map(({ width, height, inkBins, rawBins, background, normalized }) =>
+    ({ width, height, inkBins, rawBins, background, normalized }));
   const { order, joins } = await runJob({ shots: features, reorder }, job.signal, () => {
     const initial = planJoins(features);
     const order = reorder && initial.some(j => j.type === 'unknown') ? orderByContent(features) : null;
@@ -314,6 +316,7 @@ async function pasteFromClipboard() {
 }
 
 function handlePasteEvent(event) {
+  if (document.querySelector('dialog[open]')) return;
   const blobs = [...(event.clipboardData?.files ?? [])].filter((file) => file.type.startsWith('image/'));
   if (blobs.length === 0) return;
   event.preventDefault();
@@ -367,7 +370,13 @@ async function exportPdf() {
   const pages = await withBusy('PDFを作っています', () => createPages({
     ...state, signal: job.signal, onProgress: (done, total) => { $('#busy-text').textContent = `PDFを作っています（${done} / ${total}）`; },
   }), true);
-  if (pages) showResult(pages, showError, state.settings);
+  if (pages) {
+    try {
+      showResult(pages, showError, state.settings);
+    } catch (error) {
+      showError('PDFを組み立てられませんでした。容量優先をお試しください。', error);
+    }
+  }
 }
 
 async function saveWork() {

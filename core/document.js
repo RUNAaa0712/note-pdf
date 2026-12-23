@@ -41,7 +41,7 @@ function measureInsets(shots, joins) {
 /** trimがnullなら、検出したメニューの高さで切り落とす */
 export function buildDocument(shots, joins, trim, settings) {
   const insets = measureInsets(shots, joins);
-  const segments = composeSegments(shots, joins, insets, trim ?? insets);
+  const segments = composeSegments(shots, joins, insets, trim ?? insets, trim == null);
   const width = Math.max(...shots.map((shot) => shot.width));
   return { insets, segments, width, ink: buildInkProfile(segments, shots), pageHeight: pageHeightFor(width, settings) };
 }

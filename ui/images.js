@@ -29,11 +29,11 @@ export function canvasToBlob(canvas, type, quality) {
 function readPixels(bitmap, paper) {
   const canvas = createCanvas(bitmap.width, bitmap.height);
   try {
-  const context = canvas.getContext('2d', { willReadFrequently: true });
-  context.fillStyle = paper;
-  context.fillRect(0, 0, canvas.width, canvas.height);
-  context.drawImage(bitmap, 0, 0);
-  return context.getImageData(0, 0, canvas.width, canvas.height);
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    context.fillStyle = paper;
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(bitmap, 0, 0);
+    return context.getImageData(0, 0, canvas.width, canvas.height);
   } finally { releaseCanvas(canvas); }
 }
 
@@ -51,11 +51,11 @@ async function analyzeOnPaper(bitmap, signal) {
 async function makeThumbnail(bitmap, paper) {
   const scale = Math.min(1, THUMB_WIDTH / bitmap.width);
   const canvas = createCanvas(bitmap.width * scale, bitmap.height * scale);
-  const context = canvas.getContext('2d');
-  context.fillStyle = paper;
-  context.fillRect(0, 0, canvas.width, canvas.height);
-  context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
   try {
+    const context = canvas.getContext('2d');
+    context.fillStyle = paper;
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
     return canvas.toDataURL('image/jpeg', 0.8);
   } finally {
     releaseCanvas(canvas);
@@ -97,37 +97,37 @@ export async function renderRange({ shots, segments, width, top, height, whiten,
   const scale = Math.min(1, maxWidth / width, Math.sqrt(MAX_CANVAS_AREA / (width * height)));
   const canvas = createCanvas(width * scale, height * scale);
   try {
-  const context = canvas.getContext('2d', { willReadFrequently: whiten || gray });
-  context.fillStyle = LIGHT_PAPER;
-  context.fillRect(0, 0, canvas.width, canvas.height);
-  for (const segment of segments) {
-    const from = Math.max(top, segment.destY);
-    const to = Math.min(top + height, segment.destY + segment.height);
-    if (to <= from) continue;
-    const shot = shots[segment.index];
-    const bitmap = await createImageBitmap(shot.blob);
-    const box = [0, (from - top) * scale, shot.width * scale, (to - from) * scale];
-    context.fillStyle = shot.paper;
-    context.fillRect(...box);
-    const firstRow = segment.srcY + from - segment.destY;
-    try {
-      const ratio = bitmap.height / shot.height;
-      context.drawImage(bitmap, 0, firstRow * ratio, bitmap.width, (to - from) * ratio, ...box);
-    } finally {
-      bitmap.close();
+    const context = canvas.getContext('2d', { willReadFrequently: whiten || gray });
+    context.fillStyle = LIGHT_PAPER;
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    for (const segment of segments) {
+      const from = Math.max(top, segment.destY);
+      const to = Math.min(top + height, segment.destY + segment.height);
+      if (to <= from) continue;
+      const shot = shots[segment.index];
+      const bitmap = await createImageBitmap(shot.blob);
+      const box = [0, (from - top) * scale, shot.width * scale, (to - from) * scale];
+      context.fillStyle = shot.paper;
+      context.fillRect(...box);
+      const firstRow = segment.srcY + from - segment.destY;
+      try {
+        const ratio = bitmap.height / shot.height;
+        context.drawImage(bitmap, 0, firstRow * ratio, bitmap.width, (to - from) * ratio, ...box);
+      } finally {
+        bitmap.close();
+      }
+      hideScrollbar(context, shot, box[1], firstRow, to - from, scale);
+      if (whiten && shot.isDark) whitenArea(context, shot.background, ...box);
     }
-    hideScrollbar(context, shot, box[1], firstRow, to - from, scale);
-    if (whiten && shot.isDark) whitenArea(context, shot.background, ...box);
-  }
-  if (gray) {
-    const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
-    const d = pixels.data;
-    for (let i = 0; i < d.length; i += 4) {
-      d[i] = d[i+1] = d[i+2] = (77*d[i] + 150*d[i+1] + 29*d[i+2]) >> 8;
+    if (gray) {
+      const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
+      const d = pixels.data;
+      for (let i = 0; i < d.length; i += 4) {
+        d[i] = d[i+1] = d[i+2] = (77*d[i] + 150*d[i+1] + 29*d[i+2]) >> 8;
+      }
+      context.putImageData(pixels, 0, 0);
     }
-    context.putImageData(pixels, 0, 0);
-  }
-  return canvas;
+    return canvas;
   } catch (error) {
     releaseCanvas(canvas);
     throw error;
