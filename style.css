@@ -103,3 +103,20 @@ dialog p { margin: 8px 0 16px; }
 }
 .error p { margin: 0; }
 .error button { flex: none; }
+
+.strip canvas { height: 100%; }
+.strip { touch-action: pan-x pan-y pinch-zoom; }
+.row { flex-wrap: wrap; }
+select { font: inherit; color: inherit; background: var(--panel); min-height: 44px; border: 1px solid var(--line); border-radius: 8px; }
+#settings label { display: flex; gap: 8px; align-items: center; }
+#pages canvas { display: block; max-width: 100%; max-height: 68dvh; margin: auto; border: 1px solid var(--line); }
+.magnifier { overflow: auto; max-height: 52dvh; }
+#join-canvas.large-view { width: 200%; max-height: none; touch-action: pan-x; }
+.busy > div { text-align: center; }
+.start, .editor { padding-bottom: max(32px, env(safe-area-inset-bottom)); }
+@media (max-width: 650px) {
+  .toolbar button, .row button { padding-inline: 9px; font-size: 15px; }
+  .toolbar { gap: 4px; }
+  .summary { text-align: left; }
+  dialog { padding: 14px; }
+}

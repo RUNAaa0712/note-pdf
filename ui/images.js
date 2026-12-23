@@ -1,3 +1,4 @@
+import { runJob } from './jobs.js';
 // 画像の読み込みと描画。元画像はBlobのまま持ち、必要なときだけ展開する。
 import { analyzeImage, SCROLLBAR_RATIO } from '../core/analyze.js';
 import { whitenPixels } from '../core/whiten.js';
@@ -27,20 +28,22 @@ export function canvasToBlob(canvas, type, quality) {
 
 function readPixels(bitmap, paper) {
   const canvas = createCanvas(bitmap.width, bitmap.height);
+  try {
   const context = canvas.getContext('2d', { willReadFrequently: true });
   context.fillStyle = paper;
   context.fillRect(0, 0, canvas.width, canvas.height);
   context.drawImage(bitmap, 0, 0);
-  const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
-  releaseCanvas(canvas);
-  return pixels;
+  return context.getImageData(0, 0, canvas.width, canvas.height);
+  } finally { releaseCanvas(canvas); }
 }
 
 // 透明な背景に白いペンで書かれた手書きは、白い紙に置くと消えてしまう
-function analyzeOnPaper(bitmap) {
-  const light = analyzeImage(readPixels(bitmap, LIGHT_PAPER));
+async function analyzeOnPaper(bitmap, signal) {
+  const read = paper => runJob({ pixels: readPixels(bitmap, paper) }, signal,
+    () => analyzeImage(readPixels(bitmap, paper)));
+  const light = await read(LIGHT_PAPER);
   if (light.rowInk.some((ink) => ink > 0)) return { ...light, paper: LIGHT_PAPER };
-  const dark = analyzeImage(readPixels(bitmap, DARK_PAPER));
+  const dark = await read(DARK_PAPER);
   const isVisibleOnDark = dark.rowInk.some((ink) => ink > 0);
   return isVisibleOnDark ? { ...dark, paper: DARK_PAPER } : { ...light, paper: LIGHT_PAPER };
 }
@@ -52,16 +55,18 @@ async function makeThumbnail(bitmap, paper) {
   context.fillStyle = paper;
   context.fillRect(0, 0, canvas.width, canvas.height);
   context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-  const blob = await canvasToBlob(canvas, 'image/png');
-  releaseCanvas(canvas);
-  return URL.createObjectURL(blob);
+  try {
+    return canvas.toDataURL('image/jpeg', 0.8);
+  } finally {
+    releaseCanvas(canvas);
+  }
 }
 
-export async function loadImage(blob, isClip) {
+export async function loadImage(blob, isClip, signal) {
   const bitmap = await createImageBitmap(blob);
   try {
     if (bitmap.width * bitmap.height > MAX_CANVAS_AREA) throw new RangeError('画像が大きすぎます');
-    const analysis = analyzeOnPaper(bitmap);
+    const analysis = await analyzeOnPaper(bitmap, signal);
     const thumbUrl = await makeThumbnail(bitmap, analysis.paper);
     return { ...analysis, id: crypto.randomUUID(), blob, isClip, thumbUrl };
   } finally {
@@ -88,10 +93,11 @@ function hideScrollbar(context, shot, boxTop, firstRow, rows, scale) {
 }
 
 /** 長い文書のtopからheight行分を、最大maxWidthの幅でキャンバスに描く */
-export async function renderRange({ shots, segments, width, top, height, whiten, maxWidth = Infinity }) {
+export async function renderRange({ shots, segments, width, top, height, whiten, gray, maxWidth = Infinity }) {
   const scale = Math.min(1, maxWidth / width, Math.sqrt(MAX_CANVAS_AREA / (width * height)));
   const canvas = createCanvas(width * scale, height * scale);
-  const context = canvas.getContext('2d', { willReadFrequently: whiten });
+  try {
+  const context = canvas.getContext('2d', { willReadFrequently: whiten || gray });
   context.fillStyle = LIGHT_PAPER;
   context.fillRect(0, 0, canvas.width, canvas.height);
   for (const segment of segments) {
@@ -104,10 +110,26 @@ export async function renderRange({ shots, segments, width, top, height, whiten,
     context.fillStyle = shot.paper;
     context.fillRect(...box);
     const firstRow = segment.srcY + from - segment.destY;
-    context.drawImage(bitmap, 0, firstRow, shot.width, to - from, ...box);
-    bitmap.close();
+    try {
+      const ratio = bitmap.height / shot.height;
+      context.drawImage(bitmap, 0, firstRow * ratio, bitmap.width, (to - from) * ratio, ...box);
+    } finally {
+      bitmap.close();
+    }
     hideScrollbar(context, shot, box[1], firstRow, to - from, scale);
     if (whiten && shot.isDark) whitenArea(context, shot.background, ...box);
   }
+  if (gray) {
+    const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
+    const d = pixels.data;
+    for (let i = 0; i < d.length; i += 4) {
+      d[i] = d[i+1] = d[i+2] = (77*d[i] + 150*d[i+1] + 29*d[i+2]) >> 8;
+    }
+    context.putImageData(pixels, 0, 0);
+  }
   return canvas;
+  } catch (error) {
+    releaseCanvas(canvas);
+    throw error;
+  }
 }

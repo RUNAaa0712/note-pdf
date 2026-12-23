@@ -1,14 +1,16 @@
+import { draft } from './storage.js';
+import { runJob } from './jobs.js';
 import { createJoinPlanner, buildDocument, pairKey } from '../core/document.js';
 import { paginate, moveCut, toPages } from '../core/paginate.js';
-import { orderByContent } from '../core/stitch.js';
+import { normalizeShot, orderByContent, planJoins } from '../core/stitch.js';
 import { loadImage } from './images.js';
-import { renderStrip, renderMarks } from './preview.js';
+import { clearStrip, renderStrip, renderMarks } from './preview.js';
 import { editJoin } from './join-editor.js';
-import { createPages, showResult } from './export.js';
+import { previewPages, createPages, showResult } from './export.js';
 
 const LOW_RESOLUTION_WIDTH = 1000;
 const EDGE_ROWS = 4;
-const EMPTY = { shots: [], manualJoins: {}, joins: [], trim: null, whiten: true, doc: null, cuts: [], messages: [] };
+const EMPTY = { settings: { landscape: false, margin: 8, gray: false, quality: 'high' }, shots: [], manualJoins: {}, joins: [], trim: null, whiten: true, doc: null, cuts: [], messages: [] };
 
 const $ = (selector) => document.querySelector(selector);
 const strip = $('#strip');
@@ -17,6 +19,32 @@ const nextFrame = () => new Promise((resolve) => { setTimeout(resolve, 30); });
 
 let state = EMPTY;
 let renderId = 0;
+let job;
+const past = [];
+const future = [];
+
+function controls() {
+  $('#undo').disabled = !past.length;
+  $('#redo').disabled = !future.length;
+  $('#resume-undo').hidden = !past.length;
+  $('#resume-redo').hidden = !future.length;
+}
+
+function remember(next) {
+  past.push(state);
+  if (past.length > 16) past.shift();
+  future.length = 0;
+  state = next;
+  controls();
+}
+
+function travel(from, to) {
+  if (job || !from.length) return;
+  to.push(state);
+  state = from.pop();
+  controls();
+  renderAll();
+}
 
 function showError(message, error) {
   if (error) console.error(message, error);
@@ -24,22 +52,31 @@ function showError(message, error) {
   $('#error').hidden = false;
 }
 
-async function withBusy(text, task) {
+async function withBusy(text, task, cancelable = false) {
+  if (job) return;
+  job = new AbortController();
+  $('#cancel').hidden = !cancelable;
+  $('#editor').inert = $('#start').inert = true;
   $('#busy-text').textContent = text;
   $('#busy').hidden = false;
   await nextFrame();
   try {
     return await task();
   } catch (error) {
-    showError('処理できませんでした。画像を減らすか、選び直してください。', error);
+    if (error.name !== 'AbortError') showError(error.name === 'QuotaExceededError'
+      ? '端末の空き容量が不足しています。保存できませんでした。'
+      : '処理できませんでした。空き容量を確認するか、画像を減らしてください。', error);
     return undefined;
   } finally {
+    job = null;
+    $('#editor').inert = $('#start').inert = false;
     $('#busy').hidden = true;
   }
 }
 
 const setBusyText = (text) => {
   $('#busy-text').textContent = text;
+  job.signal.throwIfAborted();
   return nextFrame();
 };
 
@@ -102,7 +139,18 @@ function renderSummary() {
 function shotItem(shot, index) {
   const item = document.createElement('li');
   item.className = 'shot';
+  item.draggable = true;
+  item.ondragstart = e => e.dataTransfer.setData('application/x-note-index', String(index));
+  item.ondrop = e => {
+    const source = e.dataTransfer.getData('application/x-note-index');
+    if (!source || !state.shots[Number(source)]) return;
+    e.preventDefault();
+    const shots = [...state.shots];
+    shots.splice(index, 0, ...shots.splice(Number(source), 1));
+    refresh({ shots });
+  };
   const image = document.createElement('img');
+  image.draggable = false;
   image.src = shot.thumbUrl;
   image.alt = `${index + 1}枚目`;
   const buttons = document.createElement('div');
@@ -123,6 +171,11 @@ function shotItem(shot, index) {
 
 function renderControls() {
   const { shots, trim, doc, whiten } = state;
+  const { landscape, margin, gray, quality } = state.settings;
+  $('#direction').value = landscape ? 'landscape' : 'portrait';
+  $('#margin').value = String(margin);
+  $('#gray').checked = gray;
+  $('#quality').value = quality;
   $('#shot-list').replaceChildren(...shots.map(shotItem));
   const height = Math.max(...shots.map((shot) => shot.height));
   const shown = trim ?? doc.insets;
@@ -144,13 +197,15 @@ async function renderAll() {
   $('#editor').hidden = !hasShots;
   renderId += 1;
   if (!hasShots) {
-    strip.replaceChildren();
+    clearStrip(strip);
+    $('#shot-list').replaceChildren();
+    $('#notices').replaceChildren();
     return;
   }
   const id = renderId;
   const isCurrent = () => id === renderId;
   renderControls();
-  await renderStrip(strip, { shots: state.shots, doc: state.doc, whiten: state.whiten, isCurrent });
+  await renderStrip(strip, { shots: state.shots, doc: state.doc, whiten: state.whiten, gray: state.settings.gray, onError: showError, isCurrent });
   if (isCurrent()) renderCuts();
 }
 
@@ -158,32 +213,49 @@ async function renderAll() {
 async function update(changes) {
   const next = { ...state, ...changes };
   if (next.shots.length === 0) {
-    state = { ...EMPTY };
+    remember(EMPTY);
     return renderAll();
   }
-  const joins = planJoinsFor(next.shots, next.manualJoins);
-  const doc = buildDocument(next.shots, joins, next.trim);
+  const joins = planJoinsFor(next.shots, next.manualJoins).map(join =>
+    join.type === 'duplicate' ? { type: 'unknown' } : join);
+  const doc = buildDocument(next.shots, joins, next.trim, next.settings);
   if (doc.ink.length === 0) throw new RangeError('切り落とし量が大きすぎます');
-  state = { ...next, joins, doc, cuts: paginate(doc.ink, doc.pageHeight) };
+  const keep = !changes.shots && !changes.manualJoins && !('trim' in changes) && doc.pageHeight === state.doc?.pageHeight;
+  remember({ ...next, joins, doc, cuts: keep ? state.cuts : paginate(doc.ink, doc.pageHeight) });
   return renderAll();
 }
 
 // ---- 操作 ----
 
-function dropDuplicates(shots) {
-  return shots.reduce((kept, shot) => {
-    const previous = kept.at(-1);
-    const isDuplicate = previous && planJoinsFor([previous, shot], {})[0].type === 'duplicate';
-    if (isDuplicate) URL.revokeObjectURL(shot.thumbUrl);
-    return isDuplicate ? kept : [...kept, shot];
-  }, []);
+async function identical(a, b) {
+  if (a.size !== b.size) return false;
+  const left = new Uint8Array(await a.arrayBuffer());
+  const right = new Uint8Array(await b.arrayBuffer());
+  return left.every((v, i) => v === right[i]);
 }
 
-function arrange(shots) {
-  const hasGap = planJoinsFor(shots, state.manualJoins).some((join) => join.type === 'unknown');
-  const order = hasGap && shots.every((shot) => !shot.isClip) ? orderByContent(shots) : null;
+async function arrange(shots) {
+  const reference = state.shots.find(s => !s.isClip) ??
+    shots.filter(s => !s.isClip).sort((a,b) => b.width - a.width)[0];
+  if (!reference) return { shots, messages: [] };
+  shots = shots.map(s => normalizeShot(s, reference.width, reference.height));
+  const reorder = shots.every(s => !s.isClip) && !Object.keys(state.manualJoins).length;
+  const features = shots.map(({ width, height, inkBins, rawBins, background }) =>
+    ({ width, height, inkBins, rawBins, background }));
+  const { order, joins } = await runJob({ shots: features, reorder }, job.signal, () => {
+    const initial = planJoins(features);
+    const order = reorder && initial.some(j => j.type === 'unknown') ? orderByContent(features) : null;
+    return { order, joins: order ? planJoins(order.map(i => features[i])) : initial };
+  });
   const ordered = order ? order.map((i) => shots[i]) : shots;
-  const unique = dropDuplicates(ordered);
+  planJoinsFor.seed(ordered, joins);
+  const unique = [];
+  for (const [i, shot] of ordered.entries()) {
+    if (joins[i-1]?.type === 'duplicate' && !shot.isClip && !unique.at(-1).isClip
+        && await identical(unique.at(-1).blob, shot.blob)) continue;
+    unique.push(shot);
+  }
+  job.signal.throwIfAborted();
   const messages = [
     ...(order ? ['内容の重なりから、画像の順番を並べ直しました。'] : []),
     ...(unique.length < ordered.length ? [`同じ画面の画像を${ordered.length - unique.length}枚省きました。`] : []),
@@ -197,8 +269,9 @@ async function loadAll(blobs, isClip) {
   for (const [i, blob] of blobs.entries()) {
     await setBusyText(`画像を読み込んでいます（${i + 1} / ${blobs.length}）`);
     try {
-      loaded.push(await loadImage(blob, isClip));
+      loaded.push(await loadImage(blob, isClip, job.signal));
     } catch (error) {
+      job.signal.throwIfAborted();
       console.error('画像の読み込みに失敗', error);
       failed.push(blob.name ?? `${i + 1}枚目`);
     }
@@ -213,8 +286,8 @@ function addImages(blobs, isClip) {
     if (failed.length > 0) showError(`読み込めない画像がありました：${failed.join('、')}`);
     if (loaded.length === 0) return;
     await setBusyText('重なりを探しています');
-    await update(arrange([...state.shots, ...loaded]));
-  });
+    await update(await arrange([...state.shots, ...loaded]));
+  }, true);
 }
 
 function handleFiles(event) {
@@ -255,12 +328,11 @@ function swapShots(index) {
 }
 
 function removeShot(index) {
-  URL.revokeObjectURL(state.shots[index].thumbUrl);
   refresh({ shots: state.shots.filter((_, i) => i !== index) });
 }
 
 function handleMoveCut(index, y) {
-  state = { ...state, cuts: moveCut(state.doc.ink, state.doc.pageHeight, state.cuts, index, y) };
+  remember({ ...state, cuts: moveCut(state.doc.ink, state.doc.pageHeight, state.cuts, index, y) });
   renderCuts();
   strip.querySelectorAll('.cut')[index]?.focus({ preventScroll: true });
 }
@@ -283,19 +355,48 @@ function handleTrim() {
 
 function restart() {
   if (!window.confirm('読み込んだ画像を消して、最初からやり直しますか？')) return;
-  state.shots.forEach((shot) => URL.revokeObjectURL(shot.thumbUrl));
+  past.length = future.length = 0;
+  state = EMPTY;
+  controls();
   $('#file-name').value = '';
-  update({ shots: [] });
+  renderAll();
 }
 
 async function exportPdf() {
+  if (state.cuts.some(c => !c.clean) && !confirm('文字や図形に重なる区切りがあります。このままPDFを作りますか？')) return;
   const pages = await withBusy('PDFを作っています', () => createPages({
-    ...state, onProgress: (done, total) => { $('#busy-text').textContent = `PDFを作っています（${done} / ${total}）`; },
-  }));
-  if (pages) showResult(pages, showError);
+    ...state, signal: job.signal, onProgress: (done, total) => { $('#busy-text').textContent = `PDFを作っています（${done} / ${total}）`; },
+  }), true);
+  if (pages) showResult(pages, showError, state.settings);
+}
+
+async function saveWork() {
+  if (!confirm('元画像を含む作業をこのブラウザに保存します。以前の保存内容は上書きされます。')) return;
+  await withBusy('保存しています', async () => {
+    await draft('put', { version: 1, state, name: $('#file-name').value });
+    alert('この端末に保存しました。');
+  });
 }
 
 const actions = {
+  saveWork,
+  restore: () => withBusy('復元しています', async () => {
+    const saved = await draft('get');
+    if (!saved) return showError('保存した作業はありません。');
+    if (saved.version !== 1) return showError('この版では復元できません。');
+    remember(saved.state);
+    $('#file-name').value = saved.name;
+    await renderAll();
+  }),
+  erase: () => {
+    if (confirm('このブラウザに保存した作業を削除しますか？')) {
+      withBusy('削除しています', async () => { await draft('delete'); alert('保存した作業を削除しました。'); });
+    }
+  },
+  undo: () => travel(past, future),
+  redo: () => travel(future, past),
+  preview: () => previewPages(state, showError),
+  cancel: () => job?.abort(),
   pick: () => $('#file-input').click(),
   paste: pasteFromClipboard,
   restart,
@@ -314,6 +415,27 @@ $('#trim-top').addEventListener('change', handleTrim);
 $('#trim-bottom').addEventListener('change', handleTrim);
 $('#whiten').addEventListener('change', (event) => refresh({ whiten: event.target.checked }));
 
+controls();
+document.addEventListener('dragover', event => event.preventDefault());
+document.addEventListener('drop', event => {
+  event.preventDefault();
+  if (!document.querySelector('dialog[open]')) addImages([...event.dataTransfer.files].filter(f => f.type.startsWith('image/')), false);
+});
+$('#settings').onchange = () => refresh({ settings: {
+  landscape: $('#direction').value === 'landscape', gray: $('#gray').checked,
+  quality: $('#quality').value, margin: Number($('#margin').value),
+} });
+if (!globalThis.CompressionStream) $('#quality option[value=lossless]').disabled = true;
+
 if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('sw.js').catch((error) => console.error('オフライン用の保存に失敗', error));
+  navigator.serviceWorker.register('sw.js').then(reg => {
+    const announce = () => { $('#upgrade').hidden = false; };
+    if (reg.waiting) announce();
+    reg.onupdatefound = () => {
+      const worker = reg.installing;
+      worker.onstatechange = () => {
+        if (worker.state === 'installed' && navigator.serviceWorker.controller) announce();
+      };
+    };
+  }).catch((error) => console.error('オフライン用の保存に失敗', error));
 }

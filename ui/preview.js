@@ -1,5 +1,5 @@
 // つないだメモのプレビューと、指で動かせる区切り線。
-import { renderRange } from './images.js';
+import { renderRange, releaseCanvas } from './images.js';
 import { isBlankAt, toPages } from '../core/paginate.js';
 
 const PREVIEW_WIDTH = 1000;
@@ -15,19 +15,54 @@ function element(tag, className, text, top) {
   return node;
 }
 
-/** 画像部分を描き直す。描画中に新しい要求が来たらisCurrentで中断する */
-export async function renderStrip(strip, { shots, doc, whiten, isCurrent }) {
-  const canvases = [];
-  for (const segment of doc.segments) {
-    const canvas = await renderRange({
-      shots, segments: [segment], width: doc.width, top: segment.destY, height: segment.height,
-      whiten, maxWidth: PREVIEW_WIDTH,
-    });
-    if (!isCurrent()) return;
-    canvas.style.aspectRatio = `${doc.width} / ${segment.height}`;
-    canvases.push(canvas);
+let observer;
+export function clearStrip(strip) {
+  observer?.disconnect();
+  strip.querySelectorAll('canvas').forEach(releaseCanvas);
+  strip.replaceChildren();
+}
+
+export function renderStrip(strip, { shots, doc, whiten, gray, isCurrent, onError }) {
+  clearStrip(strip);
+  const pending = new Set();
+  let drawing = false;
+  async function drain() {
+    if (drawing) return;
+    drawing = true;
+    while (pending.size && isCurrent()) {
+      const [slot] = pending;
+      pending.delete(slot);
+      const segment = doc.segments[Number(slot.dataset.index)];
+      try {
+        const canvas = await renderRange({ shots, segments: [segment], width: doc.width,
+          top: segment.destY, height: segment.height, whiten, gray, maxWidth: PREVIEW_WIDTH });
+        if (isCurrent() && slot.visible) slot.replaceChildren(canvas);
+        else releaseCanvas(canvas);
+      } catch (error) {
+        if (isCurrent()) onError('プレビューを描けませんでした。画像を減らしてください。', error);
+      }
+    }
+    drawing = false;
   }
-  strip.replaceChildren(...canvases);
+  observer = new IntersectionObserver(entries => {
+    for (const { target, isIntersecting } of entries) {
+      target.visible = isIntersecting;
+      if (isIntersecting) pending.add(target);
+      else {
+        pending.delete(target);
+        target.querySelectorAll('canvas').forEach(releaseCanvas);
+        target.replaceChildren();
+      }
+    }
+    drain();
+  }, { rootMargin: '700px' });
+  doc.segments.forEach((segment, i) => {
+    const slot = document.createElement('div');
+    slot.dataset.index = i;
+    slot.style.aspectRatio = `${doc.width} / ${segment.height}`;
+    strip.append(slot);
+    observer.observe(slot);
+  });
 }
 
 const cutLabel = (clean) => (clean ? '↕ ここで区切る' : '↕ 文字に重なっています');

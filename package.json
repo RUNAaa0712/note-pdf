@@ -3,6 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test --experimental-test-coverage --test-coverage-include='core/**' tests/*.test.js"
+    "test": "node --test --experimental-test-coverage --test-coverage-include='core/**' tests/*.test.js",
+    "pretest": "node scripts/version.js",
+    "build": "node scripts/version.js"
   }
 }

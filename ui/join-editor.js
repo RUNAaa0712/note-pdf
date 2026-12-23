@@ -15,7 +15,7 @@ export async function editJoin(a, b, join, insets) {
   const [upper, lower] = await Promise.all([createImageBitmap(a.blob), createImageBitmap(b.blob)]);
   const scale = Math.min(1, CANVAS_WIDTH / a.width);
   const viewTop = a.height * VIEW_TOP;
-  const largest = maxOffset(a.height, insets);
+  const largest = Math.max(0, maxOffset(a.height, insets));
   canvas.width = a.width * scale;
   canvas.height = a.height * VIEW_HEIGHT * scale;
   const context = canvas.getContext('2d');
@@ -41,6 +41,13 @@ export async function editJoin(a, b, join, insets) {
   listen(range, 'input', () => setOffset(Number(range.value)));
   dialog.querySelectorAll('[data-step]').forEach((button) => {
     listen(button, 'click', () => setOffset(offset + Number(button.dataset.step)));
+  });
+
+  const zoom = dialog.querySelector('#zoom');
+  zoom.setAttribute('aria-pressed', 'false');
+  canvas.classList.remove('large-view');
+  listen(zoom, 'click', () => {
+    zoom.setAttribute('aria-pressed', String(canvas.classList.toggle('large-view')));
   });
 
   let drag = null;
