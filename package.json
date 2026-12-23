@@ -1,0 +1,8 @@
+{
+  "name": "note-pdf",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test --experimental-test-coverage --test-coverage-include='core/**' tests/*.test.js"
+  }
+}
