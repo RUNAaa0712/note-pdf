@@ -12,7 +12,14 @@ export async function editJoin(a, b, join, insets) {
   const dialog = document.querySelector('#join-dialog');
   const canvas = document.querySelector('#join-canvas');
   const range = document.querySelector('#join-range');
-  const [upper, lower] = await Promise.all([createImageBitmap(a.blob), createImageBitmap(b.blob)]);
+  const upper = await createImageBitmap(a.blob);
+  let lower;
+  try {
+    lower = await createImageBitmap(b.blob);
+  } catch (error) {
+    upper.close();
+    throw error;
+  }
   const scale = Math.min(1, CANVAS_WIDTH / a.width);
   const viewTop = a.height * VIEW_TOP;
   const largest = Math.max(0, maxOffset(a.height, insets));
@@ -63,8 +70,16 @@ export async function editJoin(a, b, join, insets) {
   });
   ['pointerup', 'pointercancel'].forEach((type) => listen(canvas, type, () => { drag = null; }));
 
-  draw();
-  dialog.showModal();
+  try {
+    draw();
+    dialog.showModal();
+  } catch (error) {
+    listeners.abort();
+    upper.close();
+    lower.close();
+    canvas.width = 0;
+    throw error;
+  }
   return new Promise((resolve) => {
     let result = null;
     dialog.querySelectorAll('[data-join]').forEach((button) => listen(button, 'click', () => {

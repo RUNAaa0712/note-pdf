@@ -52,9 +52,12 @@ export function showResult(pages, onError, settings) {
   const nameInput = document.querySelector('#file-name');
   const shareButton = dialog.querySelector('[data-result=share]');
   const listeners = new AbortController();
+  let cached;
   const makeFile = () => {
     const name = safeFileName(nameInput.value);
-    return new File([buildPdf(pages, name, settings, true)], `${name}.pdf`, { type: 'application/pdf' });
+    if (cached?.name === `${name}.pdf`) return cached;
+    cached = new File([buildPdf(pages, name, settings, true)], `${name}.pdf`, { type: 'application/pdf' });
+    return cached;
   };
 
   nameInput.value ||= defaultName();

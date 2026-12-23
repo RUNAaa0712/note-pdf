@@ -1,7 +1,7 @@
 import { draft } from './storage.js';
 import { runJob } from './jobs.js';
 import { createJoinPlanner, buildDocument, pairKey } from '../core/document.js';
-import { paginate, moveCut, toPages } from '../core/paginate.js';
+import { initialCuts, moveCut, toPages } from '../core/paginate.js';
 import { normalizeShot, orderByContent, planJoins } from '../core/stitch.js';
 import { loadImage } from './images.js';
 import { clearStrip, renderStrip, renderMarks } from './preview.js';
@@ -102,7 +102,7 @@ function scrollToMark(selector) {
   strip.querySelector(selector)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 
-const hasInkNear = (ink, from, to) => ink.subarray(from, to).some((value) => value > 1);
+const hasInkNear = (ink, from, to) => ink.subarray(from, to).some((value) => value > 0);
 
 // 端に文字がかかっているなら、メニューに隠れて欠けている可能性がある
 function edgeWarnings(ink) {
@@ -219,10 +219,12 @@ async function update(changes) {
   }
   const joins = planJoinsFor(next.shots, next.manualJoins).map(join =>
     join.type === 'duplicate' ? { type: 'unknown' } : join);
-  const doc = buildDocument(next.shots, joins, next.trim, next.settings);
+  const geometryChanged = changes.shots || changes.manualJoins || 'trim' in changes ||
+    next.settings.landscape !== state.settings.landscape || next.settings.margin !== state.settings.margin;
+  const doc = geometryChanged ? buildDocument(next.shots, joins, next.trim, next.settings) : state.doc;
   if (doc.ink.length === 0) throw new RangeError('切り落とし量が大きすぎます');
   const keep = !changes.shots && !changes.manualJoins && !('trim' in changes) && doc.pageHeight === state.doc?.pageHeight;
-  remember({ ...next, joins, doc, cuts: keep ? state.cuts : paginate(doc.ink, doc.pageHeight) });
+  remember({ ...next, joins, doc, cuts: keep ? state.cuts : initialCuts(doc.ink, doc.pageHeight) });
   return renderAll();
 }
 
@@ -239,7 +241,7 @@ async function arrange(shots) {
   const reference = state.shots.find(s => !s.isClip) ??
     shots.filter(s => !s.isClip).sort((a,b) => b.width - a.width)[0];
   job.signal.throwIfAborted();
-  if (!reference) return { shots, messages: [] };
+  if (!reference || shots.length === 1) return { shots, messages: [] };
   shots = shots.map(s => normalizeShot(s, reference.width, reference.height));
   const reorder = shots.every(s => !s.isClip) && !Object.keys(state.manualJoins).length;
   const features = shots.map(({ width, height, inkBins, rawBins, background, normalized }) =>
@@ -436,7 +438,7 @@ $('#settings').onchange = () => refresh({ settings: {
 } });
 if (!globalThis.CompressionStream) $('#quality option[value=lossless]').disabled = true;
 
-if ('serviceWorker' in navigator) {
+if (location.protocol !== 'file:' && 'serviceWorker' in navigator) {
   navigator.serviceWorker.register('sw.js').then(reg => {
     const announce = () => { $('#upgrade').hidden = false; };
     if (reg.waiting) announce();

@@ -84,3 +84,11 @@ test('右端まで続く図形をスクロールバーとして消さない', ()
   assert.equal(result.scrollbar,null);
   assert.equal(result.rowInk[110],100);
 });
+
+test('末尾に余白のない図を1.4倍以内で縮小し、超える場合は警告を残す', async () => {
+  const {initialCuts} = await import('../core/paginate.js');
+  const ink = new Float32Array(1200).fill(1);
+  const cuts = initialCuts(ink,1000);
+  assert.deepEqual(toPages(ink,cuts,1000),[{top:0,height:1200,shrunk:true}]);
+  assert.equal(initialCuts(new Float32Array(1600).fill(1),1000)[0].clean,false);
+});

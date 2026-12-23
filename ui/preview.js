@@ -90,11 +90,12 @@ function makeCut(strip, doc, cut, index, onMove) {
 
   let drag = null;
   node.addEventListener('pointerdown', (event) => {
+    if (!event.isPrimary) return;
     node.setPointerCapture(event.pointerId);
     drag = { startY: event.pageY, y: cut.y };
   });
   node.addEventListener('pointermove', (event) => {
-    if (!drag) return;
+    if (!drag || !event.isPrimary) return;
     const moved = cut.y + ((event.pageY - drag.startY) * total) / strip.clientHeight;
     const y = Math.round(Math.min(total - 1, Math.max(0, moved)));
     drag = { ...drag, y };

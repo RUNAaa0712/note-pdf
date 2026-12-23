@@ -123,3 +123,14 @@ export function toPages(ink, cuts, pageHeight) {
   const visible = pages.filter(p => ink.subarray(p.top, p.top + p.height).some(n => n > 0));
   return visible.length ? visible : pages.slice(0, 1);
 }
+
+// 末尾まで連続する図には後方の余白がない。最後の危険な区切りだけを
+// 初回配置で外し、手動で追加・移動した区切りはそのまま扱う。
+export function initialCuts(ink, pageHeight) {
+  const cuts = paginate(ink, pageHeight);
+  const start = cuts.at(-2)?.y ?? 0;
+  if (cuts.length && !cuts.at(-1).clean && contentEnd(ink) - start <= Math.floor(pageHeight * MAX_SHRINK)) {
+    cuts.pop();
+  }
+  return cuts;
+}
